@@ -22,8 +22,9 @@ from .textures import build_textures
 
 BUILD_DIR = Path(__file__).resolve().parents[1] / "build"
 
-N_SLATS = 11
-SLAT_PITCH = 0.055  # N_SLATS * SLAT_PITCH covers the pick section, so the wrap-around is seamless
+SLAT_PITCH = 0.055
+# N_SLATS * SLAT_PITCH covers the pick section, so the wrap-around is seamless
+N_SLATS = math.ceil((layout.CONVEYOR.pick_hi - layout.CONVEYOR.pick_lo) / SLAT_PITCH)
 VEHICLES = ("agv", "tug", "forklift")
 
 
@@ -401,36 +402,38 @@ def _conveyor(x: _Xml) -> None:
             x.box(
                 None, (c.x, y, tz + 0.0006), (c.width / 2 + 0.004, 0.012, 0.0006), rgba=(0.62, 0.64, 0.68, 1)
             )
+    drum = min(tz / 2, 0.015)
     for y in (c.y_out - 0.01, c.y_in + 0.01):  # end drums
         x.world.append(
-            f'<geom class="deco" type="cylinder" pos="{_f(c.x, y, tz / 2)}" quat="0.7071 0 0.7071 0" '
-            f'size="{_f(tz / 2 + 0.002, c.width / 2 + 0.008)}" rgba="0.4 0.4 0.42 1"/>'
+            f'<geom class="deco" type="cylinder" pos="{_f(c.x, y, tz - drum)}" quat="0.7071 0 0.7071 0" '
+            f'size="{_f(drum + 0.002, c.width / 2 + 0.008)}" rgba="0.4 0.4 0.42 1"/>'
         )
     # metering tunnel over the infeed (its light shows the gate state)
     t0, t1 = c.tunnel_y
     tl, ty = (t1 - t0) / 2, (t0 + t1) / 2
+    rise = tz - 0.03  # the tunnel was drawn for a belt 30 mm high
     for s in (-1, 1):
         x.box(
             None,
-            (c.x + s * (c.width / 2 + 0.03), ty, 0.06),
-            (0.012, tl, 0.06),
+            (c.x + s * (c.width / 2 + 0.03), ty, 0.06 + rise / 2),
+            (0.012, tl, 0.06 + rise / 2),
             rgba=(0.95, 0.75, 0.1, 1),
             deco=False,
         )
-    x.box(None, (c.x, ty, 0.125), (c.width / 2 + 0.045, tl, 0.008), rgba=(0.15, 0.15, 0.17, 1))
+    x.box(None, (c.x, ty, 0.125 + rise), (c.width / 2 + 0.045, tl, 0.008), rgba=(0.15, 0.15, 0.17, 1))
     for k in range(6):
         x.box(
             None,
-            (c.x, t0 + 0.002, 0.03 + 0.016 * k),
+            (c.x, t0 + 0.002, tz + 0.016 * k),
             (c.width / 2 + 0.042, 0.002, 0.004),
             rgba=(0.1, 0.1, 0.1, 1) if k % 2 else (0.95, 0.75, 0.1, 1),
         )
     x.world.append(
-        f'<geom name="tunnel_light" class="deco" type="box" pos="{_f(c.x, t0 - 0.002, 0.118)}" '
+        f'<geom name="tunnel_light" class="deco" type="box" pos="{_f(c.x, t0 - 0.002, 0.118 + rise)}" '
         f'size="{_f(c.width / 2, 0.003, 0.004)}" rgba="0.2 1 0.4 1" material="mat_glow"/>'
     )
-    # table markings beside the reach window: green = pick here, red = last chance
-    zx = c.width / 2 + 0.024
+    # markings along both belt edges beside the reach window: green = pick here, red = last chance
+    zx = c.width / 2 + 0.003
     y_last = c.reach_lo + c.last_chance
     for name, y0, y1, rgba in (
         ("pick_zone", y_last, c.reach_hi, "0.1 0.9 0.35 1"),
@@ -438,8 +441,8 @@ def _conveyor(x: _Xml) -> None:
     ):
         for side, s in (("l", 1), ("r", -1)):
             x.world.append(
-                f'<geom name="{name}_{side}" class="deco" type="box" pos="{_f(c.x + s * zx, (y0 + y1) / 2, 0.0009)}" '
-                f'size="{_f(0.006, (y1 - y0) / 2, 0.0009)}" rgba="{rgba}" material="mat_glow"/>'
+                f'<geom name="{name}_{side}" class="deco" type="box" pos="{_f(c.x + s * zx, (y0 + y1) / 2, tz + 0.0009)}" '
+                f'size="{_f(0.003, (y1 - y0) / 2, 0.0009)}" rgba="{rgba}" material="mat_glow"/>'
             )
 
 
@@ -458,16 +461,12 @@ def _bins(x: _Xml) -> None:
         ]
         for name, (lx, ly, lz), half, col in parts:
             x.box(name, (cx + lx, cy + ly, lz), half, rgba=col, deco=False)
-        # sign on the far side, facing the robot, on a little post
-        x.box(
-            f"sign_{b.key}",
-            (cx + inner + w + 0.006, cy, h + 0.026),
-            (0.002, 0.045, 0.0225),
-            material=f"mat_sign_{b.key}",
-        )
-        x.box(
-            None, (cx + inner + w + 0.006, cy, h / 2 + 0.002), (0.0015, 0.004, h / 2), rgba=(0.3, 0.3, 0.3, 1)
-        )
+        # sign on the outer side (away from the robot), facing it, on a little post
+        out = 1.0 if cy > 0 else -1.0
+        sy = cy + out * (inner + w + 0.006)
+        turn = "0.7071068 0 0 0.7071068" if out > 0 else "0.7071068 0 0 -0.7071068"
+        x.box(f"sign_{b.key}", (cx, sy, h + 0.026), (0.002, 0.045, 0.0225), material=f"mat_sign_{b.key}", quat=turn)
+        x.box(None, (cx, sy, h / 2 + 0.002), (0.004, 0.0015, h / 2), rgba=(0.3, 0.3, 0.3, 1))
 
 
 def _buttons(x: _Xml) -> None:

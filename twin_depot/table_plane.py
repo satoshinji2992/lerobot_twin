@@ -13,6 +13,8 @@ With the plane known (from the base ArUco marker), the depth no longer has to be
    the side faces from an oblique camera).
 
 Cubes whose PnP centre is clearly above the resting height (lifted by the gripper) keep the PnP pose.
+A raised conveyor belt is a second such plane (``support_surfaces``): each cube is fitted onto every surface that
+can hold it there, and the best silhouette fit wins.
 """
 
 from __future__ import annotations
@@ -194,13 +196,44 @@ def fit_resting(estimate: dict, hsv: np.ndarray, k, dist, plane) -> dict | None:
     }
 
 
+def _resting(estimate: dict, hsv, k, dist, supports) -> dict | None:
+    """The best pose of ``estimate`` resting on one of ``supports`` (``support_surfaces.Surface``), LIFTED for a
+    cube above all of them, or None when no silhouette fit holds."""
+    fits, lifted = [], 0
+    for surface in supports:
+        fit = fit_resting(estimate, hsv, k, dist, surface.plane)
+        if fit is LIFTED:
+            lifted += 1
+        elif fit is not None and surface.accepts(fit["camera_xyz"]):
+            fits.append((fit["table_iou"], surface.name, fit))
+    if fits:
+        _, name, fit = max(fits, key=lambda f: f[0])
+        return dict(fit, support=name)
+    return LIFTED if lifted == len(supports) else None
+
+
+def _along_bearing(estimate: dict, k, dist, supports) -> dict:
+    """Bearing fallback: the highest surface that can hold the cube where its viewing ray meets it."""
+    for surface in supports:
+        fit = on_plane_along_bearing(estimate, k, dist, surface.plane)
+        if surface.accepts(fit["camera_xyz"]):
+            return dict(fit, support=surface.name)
+    return dict(on_plane_along_bearing(estimate, k, dist, supports[-1].plane), support=supports[-1].name)
+
+
 def apply(estimates: list[dict], image: np.ndarray, k, dist, plane) -> None:
-    """Replace the PnP pose of every cube that rests on the plane, in place; lifted cubes keep theirs."""
+    """Replace the PnP pose of every cube that rests on a known surface, in place; lifted cubes keep theirs.
+
+    ``plane``: the table plane ``(n, d)`` alone, or a list of ``support_surfaces.Surface`` (table and belt top)."""
     if plane is None or not estimates:
         return
+    if isinstance(plane, tuple):
+        from .support_surfaces import Surface
+
+        plane = [Surface("table", plane)]
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     for estimate in estimates:
-        fit = fit_resting(estimate, hsv, k, dist, plane)
+        fit = _resting(estimate, hsv, k, dist, plane)
         if fit is LIFTED:
             continue                                   # in the gripper: the full PnP pose is the right model
-        estimate.update(fit if fit is not None else on_plane_along_bearing(estimate, k, dist, plane))
+        estimate.update(fit if fit is not None else _along_bearing(estimate, k, dist, plane))

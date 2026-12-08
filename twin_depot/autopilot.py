@@ -29,6 +29,7 @@ class ArmIK:
         self.jacp = np.zeros((3, self.m.nv))
         self.jacr = np.zeros((3, self.m.nv))
         self.last_approach = DOWN
+        self.last_tilt = 0.0  # tilt (rad) of the last grasp solution: frame-by-frame tracking starts there
 
     def fk(self, q5: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         self.d.qpos[self.qadr] = q5
@@ -82,7 +83,7 @@ class ArmIK:
                 best = (ep + 0.05 * ea, q)
         return best[1], False
 
-    def solve_grasp(self, target, q0, parcel_yaw: float, max_tilt_deg: float = 0.0):
+    def solve_grasp(self, target, q0, parcel_yaw: float, max_tilt_deg: float = 0.0, keep_tilt: bool = False):
         """Grasp with the jaws closing on two opposite parcel faces.
 
         Top-down first. Targets beyond the top-down workspace (a moving belt runs out there) lean
@@ -90,19 +91,24 @@ class ArmIK:
         approach always lies in the vertical plane through the pan axis, and the jaws stay level
         only when they close perpendicular to that plane - the flow belt presents its parcels
         at ~45 deg so that one pair of faces lines up with it.
-        ``self.last_approach`` holds the approach direction of the returned solution.
+        ``self.last_approach`` holds the approach direction of the returned solution. ``keep_tilt``: try the
+        previous solution's tilt first (a tracked, moving target hardly changes it), then the others.
         """
         target = np.asarray(target, dtype=float)
         lean = math.atan2(target[1] - layout.PAN_AXIS_XY[1], target[0] - layout.PAN_AXIS_XY[0])
         lean_dir = np.array([math.cos(lean), math.sin(lean), 0.0])
         q, ok = np.asarray(q0, dtype=float)[:5], False
-        for tilt in np.radians(np.arange(0.0, max_tilt_deg + 1e-6, 8.0)):
+        tilts = list(np.radians(np.arange(0.0, max_tilt_deg + 1e-6, 8.0)))
+        if keep_tilt and self.last_tilt in tilts:
+            tilts.remove(self.last_tilt)
+            tilts.insert(0, self.last_tilt)
+        for tilt in tilts:
             approach = DOWN * math.cos(tilt) + lean_dir * math.sin(tilt)
             if tilt == 0.0:
                 q, ok = self._solve_grasp(target, q0, parcel_yaw, approach, period=math.pi / 2)
             else:
                 q, ok = self._solve_grasp(target, q0, lean + math.pi / 2, approach, period=math.pi)
-            self.last_approach = approach
+            self.last_approach, self.last_tilt = approach, tilt
             if ok:
                 break
         return q, ok
@@ -177,11 +183,18 @@ DESCEND_S, CLOSE_S, SET_S = 0.45, 0.55, 0.3
 # closing across the belt; the parcel slides in between the fixed jaw and the raised moving jaw.
 INTERCEPT_Y = layout.CONVEYOR.reach_hi - 0.01  # furthest-upstream receive point
 RECEIVE_X = layout.CONVEYOR.x - 0.004  # fixed jaw rides ~5 mm beside the parcel's path
-RECEIVE_Z = 0.049  # grasp centre height: fixed pad ~2 mm above the belt
+RECEIVE_Z = layout.CONVEYOR.top_z + 0.019  # grasp centre height: fixed pad ~2 mm above the belt
 RECEIVE_GAP = 0.04  # set the jaws at least this far ahead of the parcel centre
 BUTTON_PUSH_Z = 0.024  # grasp-centre height over the housing that pushes the cap ~6 mm down
-PLACE_OFFSET_X = 0.012  # drop parcels nearer the bin's robot-side wall so the opening jaw clears
+PLACE_OFFSET = 0.012  # drop parcels nearer the bin's robot-side wall so the opening jaw clears
 MAX_TILT_DEG = 40.0  # grasps further out than the top-down workspace lean the jaws outwards
+
+
+def _place_point(b: layout.BinSpec) -> tuple[float, float]:
+    """Where to let go over a bin: off its centre towards the pan axis, so the moving jaw (outer side) can open."""
+    dx, dy = b.center[0] - layout.PAN_AXIS_XY[0], b.center[1] - layout.PAN_AXIS_XY[1]
+    r = math.hypot(dx, dy)
+    return b.center[0] - PLACE_OFFSET * dx / r, b.center[1] - PLACE_OFFSET * dy / r
 
 
 class Autopilot:
@@ -221,12 +234,13 @@ class Autopilot:
         self.seg = _Segment(self.q.copy(), q_to.copy(), t, max(min_dur, dist / self.SPEED))
 
     def _ik(
-        self, pos, grip: float, yaw: float | None = None, strict: bool = True, free_roll: bool = False
+        self, pos, grip: float, yaw: float | None = None, strict: bool = True, free_roll: bool = False,
+        keep_tilt: bool = False,
     ) -> np.ndarray | None:
         if yaw is None:
             q, ok = self.ik.solve(pos, self.q[:5], roll=None if free_roll else self.q[4], strict=strict)
         else:
-            q, ok = self.ik.solve_grasp(pos, self.q[:5], yaw, max_tilt_deg=MAX_TILT_DEG)
+            q, ok = self.ik.solve_grasp(pos, self.q[:5], yaw, max_tilt_deg=MAX_TILT_DEG, keep_tilt=keep_tilt)
         return np.r_[q, grip] if ok else None
 
     def _ik_receive(self, y: float, z: float, grip: float) -> np.ndarray | None:
@@ -257,7 +271,7 @@ class Autopilot:
         if self.receive:  # ride along the belt with the parcel, jaws still across it
             q = self._ik_receive(pos[1], RECEIVE_Z, self.q[5])
         else:
-            q = self._ik(pos + [0, 0, 0.004], self.q[5], _yaw_of(d.xquat[self.idx.parcel_body[i]]))
+            q = self._ik(pos + [0, 0, 0.004], self.q[5], _yaw_of(d.xquat[self.idx.parcel_body[i]]), keep_tilt=True)
         if q is not None:
             self.q[:5] += (q[:5] - self.q[:5]) * min(1.0, dt / max(rem, dt, 1e-3) * 2.0)
         frac = 1.0 - rem / self.track_len
@@ -336,10 +350,10 @@ class Autopilot:
             v = self._parcel_vel(game, self.target)
             self.receive = bool(v[1] < 0)
             if self.receive:
-                if not self._plan_receive(t, ppos(self.target), -float(v[1])):
-                    self.receive = False
-                    game.autopilot_skip(self.target)
-                return self.q
+                if self._plan_receive(t, ppos(self.target), -float(v[1])):
+                    return self.q
+                # a belt beyond the top-down workspace: grasp from above leaning outwards, following the parcel
+                self.receive = False
             yaw = _yaw_of(d.xquat[idx.parcel_body[self.target]])
             grasp = ppos(self.target) + [0, 0, 0.004]
             q = None
@@ -394,8 +408,11 @@ class Autopilot:
             return self.q
         elif st == "lift":
             p = ppos(self.target)
-            if self.receive:  # up and out over the belt, towards the bins (straight up is out of reach)
-                q = self._ik((layout.CONVEYOR.x + 0.045, p[1], 0.10), CLOSED, strict=False, free_roll=True)
+            if self.receive:  # straight up off the belt (lean out over it where straight up is out of reach)
+                lift_z = layout.CONVEYOR.top_z + 0.07
+                q = self._ik((RECEIVE_X, p[1], lift_z), CLOSED, strict=False, free_roll=True)
+                if q is None:
+                    q = self._ik((layout.CONVEYOR.x + 0.045, p[1], lift_z), CLOSED, strict=False, free_roll=True)
             else:
                 q = self._ik(p + [0, 0, 0.07], CLOSED, strict=False)
                 if q is None:
@@ -425,8 +442,7 @@ class Autopilot:
             self.state = "carry"
         elif st == "carry":
             dest = layout.BIN_BY_KEY[game.autopilot_dest(self.target)]
-            cx, cy = dest.center
-            cx -= PLACE_OFFSET_X  # moving jaw (+x side) needs room to open
+            cx, cy = _place_point(dest)
             q = self._ik((cx, cy, dest.height + 0.045), CLOSED, strict=False)
             if q is None:
                 self.state = "release"
@@ -436,12 +452,11 @@ class Autopilot:
             self.state = "lower"
         elif st == "lower":
             dest = layout.BIN_BY_KEY[game.autopilot_dest(self.target)]
-            cx, cy = dest.center
-            cx -= PLACE_OFFSET_X  # moving jaw (+x side) needs room to open
+            cx, cy = _place_point(dest)
             half_h = layout.PARCEL_TYPE_BY_KEY[idx.parcel_types[self.target]].size[2] / 2
             z = 0.004 + half_h + 0.012  # a ~1 cm drop: gentle enough for fragile parcels
             q = self._ik((cx, cy, z), CLOSED)
-            if q is None:  # the bins at the ends of the row need the wrist to lean out a bit
+            if q is None:  # a bin out of top-down reach needs the wrist to lean out a bit
                 qt, ok = self.ik.solve_tilted((cx, cy, z), self.q[:5])
                 q = np.r_[qt, CLOSED] if ok else None
             if q is not None:

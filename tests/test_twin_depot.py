@@ -142,6 +142,19 @@ def test_double_pinch_starts_a_shift(session):
     assert game.phase == "countdown"
 
 
+def test_a_live_signal_goes_straight_to_ready_unless_the_hologram_is_asked_for(session):
+    game = session.game
+    saved = game.mode, game.phase, game.tele.age_ms, game.tele.rate_hz, game.sync_required
+    try:
+        game.tele.age_ms, game.tele.rate_hz = 20.0, 60.0
+        for required, expected in ((False, "ready"), (True, "sync")):
+            game.mode, game.phase, game.sync_required = "live", "lobby", required
+            game._update_phase(0.02)
+            assert game.phase == expected
+    finally:
+        game.mode, game.phase, game.tele.age_ms, game.tele.rate_hz, game.sync_required = saved
+
+
 def _drive(session, game, seconds: float) -> None:
     """Step the game without the autopilot (the arm just holds its pose)."""
     for _ in range(int(seconds / session.frame_dt)):
@@ -239,12 +252,13 @@ def test_tug_hauls_a_full_cage_away_and_brings_it_back():
 
 def test_route_planner_goes_around_obstacles(line_session):
     grid = line_session.game.fleet.grid
-    start, goal = np.array([0.15, 2.9]), np.array([0.15, -3.8])  # opposite ends of the long conveyor
+    x = layout.CONVEYOR.x
+    start, goal = np.array([x, 2.9]), np.array([x, -3.8])  # opposite ends of the long conveyor
     path = grid.plan(start, goal)
     pts = [start] + path
     assert np.allclose(path[-1], goal)
     assert all(grid.line_free(a, b) for a, b in zip(pts, pts[1:], strict=False))
-    assert max(abs(p[0] - 0.15) for p in path) > 0.6, "must detour around the table and the belt"
+    assert max(abs(p[0] - x) for p in path) > 0.6, "must detour around the table and the belt"
 
 
 def _press(s, game, key: str, seconds: float = 0.6) -> None:

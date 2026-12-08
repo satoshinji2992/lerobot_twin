@@ -35,28 +35,32 @@ PARK_ORIGIN = (0.0, 0.0, -6.0)  # hidden "basement" shelf for pooled parcels
 class Conveyor:
     """One long straight belt that runs past the robot towards -y and never stops.
 
+    Placed and raised like the real belt in front of the arm (measured with ``measure_belt.py``: centre line
+    x = 0.3465, top 85 mm above the table, 75 mm wide), so the cubes the camera sees on it lie on this belt too.
+    That far out and that high the jaws reach it leaning outwards (up to 40 deg), about +-0.18 m along it.
+
     The inbound AGV unloads at the upstream end (``y_in``); parcels ride a fast infeed section to
     the metering gate, which releases them one at a time onto the slow pick section in front of
     the robot; whatever is not picked rides on (fast outfeed) and drops off the downstream end
     (``y_out``) into the recycling cage on the floor.
     """
 
-    x: float = 0.145
-    width: float = 0.07
-    top_z: float = 0.030
+    x: float = 0.3465
+    width: float = 0.075
+    top_z: float = 0.085
     rail_height: float = 0.014
     y_in: float = 1.55  # upstream end (inbound AGV dock)
     y_out: float = -1.25  # downstream end: drops into the recycling cage
-    gate_y: float = 0.34  # metering gate: the infeed queue waits here
-    pick_hi: float = 0.32  # slow pick section between pick_lo and pick_hi
-    pick_lo: float = -0.24
-    reach_hi: float = 0.21  # the jaws reach across the belt between these y
-    reach_lo: float = -0.19
+    gate_y: float = 0.30  # metering gate: the infeed queue waits here
+    pick_hi: float = 0.28  # slow pick section between pick_lo and pick_hi
+    pick_lo: float = -0.21
+    reach_hi: float = 0.17  # the jaws reach across the belt between these y
+    reach_lo: float = -0.16
     last_chance: float = 0.05  # red markings: the end of the reach window
     fast_speed: float = 0.24  # infeed / outfeed speed (m/s)
     queue_pitch: float = 0.05  # parcel spacing in the infeed queue
     queue_max: int = 6  # the AGV only unloads while the infeed queue is shorter
-    tunnel_y: tuple[float, float] = (0.42, 0.70)  # metering tunnel over the infeed (on the table)
+    tunnel_y: tuple[float, float] = (0.38, 0.66)  # metering tunnel over the infeed (on the table)
 
 
 CONVEYOR = Conveyor()
@@ -66,7 +70,7 @@ CONVEYOR = Conveyor()
 class Cage:
     """Recycling cage (roll container) on the floor under the downstream end of the belt."""
 
-    center: tuple[float, float] = (0.145, -1.55)
+    center: tuple[float, float] = (0.3465, -1.55)
     half: tuple[float, float] = (0.28, 0.28)
     height: float = 0.50
     capacity: int = 4  # when this many parcels are in it, the tug hauls it away
@@ -82,17 +86,18 @@ class BinSpec:
     name_en: str
     name_zh: str
     rgba: tuple[float, float, float, float]
-    center: tuple[float, float]  # a row on the far side of the belt
+    center: tuple[float, float]  # beside the robot, two on each side (+y = the robot's left)
     inner: float = 0.110  # roomy: the SO-101 jaws open wide across it when letting go
     wall: float = 0.005
     height: float = 0.045
 
 
+# Front bin towards the belt, rear bin beside the base; the jaws reach every centre pointing down.
 BINS: tuple[BinSpec, ...] = (
-    BinSpec("express", "EXPRESS", "加急件", (0.90, 0.16, 0.14, 1.0), (0.275, 0.1875)),
-    BinSpec("standard", "STANDARD", "普通件", (0.16, 0.42, 0.92, 1.0), (0.275, 0.0625)),
-    BinSpec("fragile", "FRAGILE", "易碎件", (0.12, 0.72, 0.36, 1.0), (0.275, -0.0625)),
-    BinSpec("qc", "QC / UNKNOWN", "异常件", (0.62, 0.30, 0.86, 1.0), (0.275, -0.1875)),
+    BinSpec("express", "EXPRESS", "加急件", (0.90, 0.16, 0.14, 1.0), (0.20, 0.20)),
+    BinSpec("standard", "STANDARD", "普通件", (0.16, 0.42, 0.92, 1.0), (0.07, 0.20)),
+    BinSpec("fragile", "FRAGILE", "易碎件", (0.12, 0.72, 0.36, 1.0), (0.20, -0.20)),
+    BinSpec("qc", "QC / UNKNOWN", "异常件", (0.98, 0.80, 0.08, 1.0), (0.07, -0.20)),
 )
 BIN_BY_KEY = {b.key: b for b in BINS}
 
@@ -100,7 +105,7 @@ BIN_BY_KEY = {b.key: b for b in BINS}
 # --- scanner gate (for mystery parcels) -----------------------------------------------------
 @dataclass(frozen=True)
 class Scanner:
-    center: tuple[float, float] = (0.0, 0.19)  # on the robot's left, clear of the belt
+    center: tuple[float, float] = (0.06, 0.33)  # on the robot's left, outside the left bins
     half: float = 0.040
     z_range: tuple[float, float] = (0.015, 0.140)
     dwell_s: float = 0.8  # hold a parcel inside the beam this long
@@ -116,7 +121,7 @@ class ButtonSpec:
     label: str
     name_zh: str
     rgba: tuple[float, float, float, float]
-    center: tuple[float, float]  # on the robot's right, opposite the scanner
+    center: tuple[float, float]  # in front of the robot, inside the front bins (pressed top-down)
     radius: float = 0.020
     base_h: float = 0.020  # housing height; the cap sits on top
     travel: float = 0.008
@@ -124,8 +129,8 @@ class ButtonSpec:
 
 
 BUTTONS: tuple[ButtonSpec, ...] = (
-    ButtonSpec("agv", "CALL AGV", "呼叫供件车", (0.15, 0.85, 0.35, 1.0), (0.000, -0.200)),
-    ButtonSpec("tug", "CALL TUG", "呼叫牵引车", (0.20, 0.55, 1.00, 1.0), (0.065, -0.200)),
+    ButtonSpec("agv", "CALL AGV", "呼叫供件车", (0.15, 0.85, 0.35, 1.0), (0.140, 0.110)),
+    ButtonSpec("tug", "CALL TUG", "呼叫牵引车", (0.20, 0.55, 1.00, 1.0), (0.140, -0.110)),
 )
 BUTTON_BY_KEY = {b.key: b for b in BUTTONS}
 

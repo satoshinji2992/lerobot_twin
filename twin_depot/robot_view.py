@@ -42,7 +42,7 @@ from .vision_tls import camera_tls
 from .workcell_registration import preview_registration
 from .workcell_source import LatestFrames
 from .workcell_tracking import Tracker
-from .table_plane import plane_from_base
+from . import support_surfaces
 
 # Resting cubes take their pose from the table plane once the base marker is located (TWIN_TABLE_PLANE=0: off).
 TABLE_PLANE = os.environ.get("TWIN_TABLE_PLANE", "1") != "0"
@@ -411,6 +411,7 @@ class Workcell:
         # The ArUco marker on the robot base ("base" frame mode); None until its description is saved.
         self.marker = self._make_marker()
         self.marker_state = no_marker()
+        self.belt_source = None  # (source JPEG, k, dist, camera_from_base) of the last located frame
         # The real arm's joint angles, published by a running shift on loopback (see joint_beacon).
         self.joints: Listener | None = None
         self.joint_error: str | None = None
@@ -495,6 +496,28 @@ class Workcell:
             self.config, self.base = config, base
             self.reset_reference()
             self.snap = {"status": "配置已应用，正在重新定位"}
+
+    def measure_belt(self, obj):
+        """Find the conveyor belt in the last located frame and keep its footprint (``belt`` in the config);
+        ``{"clear": true}`` forgets it. Cubes over the footprint then rest on the belt top, not on the table."""
+        if obj.get("clear"):
+            self.save("belt", None)
+            return {"ok": True, "belt": None}
+        height, width = float(obj.get("height_mm", 0)), float(obj.get("width_mm", 0))
+        if not (5 <= height <= 400 and 20 <= width <= 400):
+            raise ValueError("请给出皮带上表面离桌面的高度和皮带宽度（mm）")
+        with self.lock:
+            source = self.belt_source
+        if source is None:
+            raise ValueError("底座码还没定位：先让底座码锁定，再测量皮带")
+        jpeg, k, dist, camera_from_base = source
+        image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
+        belt = support_surfaces.detect_belt(image, k, dist, camera_from_base, height, width)
+        if belt is None:
+            raise ValueError("画面里没找到这个宽度的深色皮带：确认高度、宽度，并让皮带两端都在画面里")
+        if obj.get("apply", True):
+            self.save("belt", belt)
+        return {"ok": True, "belt": belt}
 
     def orient(self, obj):
         with self.lock:
@@ -844,10 +867,13 @@ def run_worker(cell, predict, stop):
                         base_info = marker.locate(source_image, k_source, dist)
                     if hasattr(active, "table_plane"):
                         located = base_info is not None and base_info.get("camera_from_base") is not None
+                        # the table, plus a raised conveyor belt measured with POST /belt
                         active.table_plane = (
-                            plane_from_base(base_info["camera_from_base"])
+                            support_surfaces.surfaces(base_info["camera_from_base"], cell.config.get("belt"))
                             if located and TABLE_PLANE else None
                         )
+                        if located:
+                            cell.belt_source = (frame.jpeg, k_source, dist, base_info["camera_from_base"])
                     visible, partial, stage = active.observe(
                         image,
                         predict,
@@ -1069,6 +1095,10 @@ def run_worker(cell, predict, stop):
                 if base_info is not None:
                     # Drawn after the preview is resized: the marker corners refer to the full-resolution frame.
                     draw_base_marker(image, base_info, marker, k_source, dist, image.shape[1] / source_w)
+                    if base_locked and cell.config.get("belt"):
+                        belt_px = marker.project(support_surfaces.outline(cell.config["belt"]), k_source, dist,
+                                                 image.shape[1] / source_w)
+                        cv2.polylines(image, [np.int32(np.rint(belt_px))], True, (255, 0, 255), 1, cv2.LINE_AA)
                     if arm_skeleton is not None and base_locked and ARM_OVERLAY:
                         draw_arm(image, marker.project(arm_skeleton, k_source, dist, image.shape[1] / source_w))
                         snap["arm"] = dict(arm, grip_point_mm=np.round(arm_skeleton[-1], 1).tolist())
@@ -1216,6 +1246,7 @@ def desktop_handler(cell, token, phone_pair):
                     "/registration/preview",
                     "/registration/apply",
                     "/registration/orient",
+                    "/belt",
                 ):
                     length = int(self.headers.get("Content-Length", 0))
                     if not 0 < length <= 8192:
@@ -1224,6 +1255,8 @@ def desktop_handler(cell, token, phone_pair):
                     obj = json.loads(self.rfile.read(length))
                     if not isinstance(obj, dict):
                         raise ValueError("配准输入需要 JSON 对象")
+                    if self.path == "/belt":
+                        return self.send(cell.measure_belt(obj))
                     if self.path == "/base-marker":
                         with cell.lock:
                             return self.send({"ok": True, "params": cell.configure_marker(obj)})

@@ -119,6 +119,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     )
     p.add_argument("--no-assist", action="store_true", help="pure physics grasping (no magnet assist)")
     p.add_argument("--no-hints", action="store_true", help="no glowing target bins")
+    p.add_argument("--sync", action="store_true",
+                   help="before a live shift, match the leader to the cyan hologram (an opening ritual)")
     p.add_argument(
         "--solid-props",
         action="store_true",
@@ -324,6 +326,7 @@ class Session:
             seed=args.seed,
             sync_pose=self.autopilot.home,
             hall=hall,
+            sync=args.sync,
         )
         self.recorder = SessionRecorder(args.record) if args.record else None
         # The vision workcell listens for these on loopback to pose its arm model with the real joints.

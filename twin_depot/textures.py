@@ -77,17 +77,20 @@ def _save_cube(img: Image.Image, path: Path, cell: int = 256) -> None:
 
 
 def _sign(path: Path, title_zh: str, title_en: str, rgba, w: int = 512, h: int = 256) -> None:
-    img = Image.new("RGB", (w, h), _rgb(rgba, 0.85))
+    bg = _rgb(rgba, 0.85)
+    # white lettering on dark colours, near-black on light ones (yellow): whichever reads better
+    ink = (25, 25, 25) if 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2] > 150 else (255, 255, 255)
+    img = Image.new("RGB", (w, h), bg)
     d = ImageDraw.Draw(img)
-    d.rectangle([8, 8, w - 9, h - 9], outline=(255, 255, 255), width=8)
+    d.rectangle([8, 8, w - 9, h - 9], outline=ink, width=8)
     # hazard stripes along the bottom
     for i in range(-h, w, 40):
         d.polygon([(i, h - 40), (i + 20, h - 40), (i + 40, h - 16), (i + 20, h - 16)], fill=(20, 20, 20))
     if HAS_CJK:
-        _center_text(d, (0, 14, w, h * 0.58), title_zh, _font(int(h * 0.36)), (255, 255, 255))
-        _center_text(d, (0, h * 0.55, w, h - 44), title_en, _font(int(h * 0.15)), (255, 255, 255))
+        _center_text(d, (0, 14, w, h * 0.58), title_zh, _font(int(h * 0.36)), ink)
+        _center_text(d, (0, h * 0.55, w, h - 44), title_en, _font(int(h * 0.15)), ink)
     else:
-        _center_text(d, (0, 10, w, h - 44), title_en, _font(int(h * 0.24)), (255, 255, 255))
+        _center_text(d, (0, 10, w, h - 44), title_en, _font(int(h * 0.24)), ink)
     _save_cube(img, path)
 
 

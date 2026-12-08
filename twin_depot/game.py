@@ -2,7 +2,7 @@
 
 Phases (live operator)::
 
-    lobby --signal--> sync --pose matched--> ready --double pinch / ENTER--> countdown --> shift --> results
+    lobby --signal--> [sync --pose matched-->] ready --double pinch / ENTER--> countdown --> shift --> results
       ^ (attract demo)                         ^------------------------------------------------------'
     shift --signal lost--> paused --signal back--> shift
 
@@ -119,6 +119,7 @@ class Game:
         seed: int | None = None,
         sync_pose: np.ndarray | None = None,
         hall: str = "builtin",
+        sync: bool = False,
     ):
         from .fleet import Fleet
 
@@ -132,6 +133,9 @@ class Game:
         self.player = player
         self.rng = random.Random(seed)
         self.sync_pose = sync_pose if sync_pose is not None else np.zeros(6)
+        # The hologram ritual (match a ready pose before the shift) is optional: the follower already glides
+        # onto the leader on its own (soft start), so it guards nothing.
+        self.sync_required = sync
         self.parcels = [Parcel(i, layout.PARCEL_TYPE_BY_KEY[k]) for i, k in enumerate(idx.parcel_types)]
         self.events: list[Event] = []
         self.event_log: deque[Event] = deque(maxlen=6)
@@ -300,7 +304,7 @@ class Game:
         if self.phase == "lobby":
             self._tick_lobby()
             if live_ok:
-                self._to("sync")
+                self._to("sync" if self.sync_required else "ready")
         elif self.phase == "sync":
             err = np.degrees(np.max(np.abs(self.q_target[:5] - self.sync_pose[:5])))
             self.sync_hold = self.sync_hold + dt if err < layout.SYNC_TOLERANCE_DEG else 0.0
